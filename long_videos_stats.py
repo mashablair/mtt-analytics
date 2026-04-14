@@ -9,6 +9,7 @@ Requirements:
 """
 
 import os
+import statistics
 from datetime import datetime
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -107,36 +108,99 @@ def format_subs(gained, lost):
     return "0"
 
 
+def comment_rate(comments, views):
+    """Comments as a share of views."""
+    if views == 0:
+        return 0.0
+    return comments / views
+
+
+def like_to_view_rate(likes, views):
+    """Likes as a share of views (proxy for audience approval)."""
+    if views == 0:
+        return 0.0
+    return likes / views * 100
+
+
 def build_so_what(rows):
-    """Return a 2-sentence actionable summary based on all-time data."""
+    """Return structured actionable observations from all-time data."""
     if not rows:
         return "No long-form video activity was recorded."
 
-    top = rows[0]
     lines = []
+    sorted_by_views = sorted(rows, key=lambda r: r["views"], reverse=True)
+    top_5 = sorted_by_views[:5]
+    bottom_3 = sorted(rows, key=lambda r: r["views"])[:3]
 
-    # Observation 1 — top performer
-    lines.append(
-        f"**{top['title']}** is your all-time top long-form performer with {top['views']:,} views — "
-        "share it in a community post or pin it to your channel homepage to squeeze more reach out of it."
+    # 1) Top performers by views
+    lines += [
+        "**Top performers by views:**",
+        "",
+    ]
+    for idx, item in enumerate(top_5, start=1):
+        if idx == 1 and len(top_5) > 1 and top_5[1]["views"] > 0 and item["views"] >= top_5[1]["views"] * 3:
+            note = " — outlier-level performance"
+        else:
+            note = ""
+        lines.append(f"{idx}. {item['video_label']} — {item['title']} — {item['views']:,}{note}")
+
+    # 2) Engagement leaders by comment rate (avoid tiny-sample noise)
+    min_views_for_engagement = 500
+    engagement_pool = [r for r in rows if r["views"] >= min_views_for_engagement]
+    if not engagement_pool:
+        engagement_pool = rows
+    engagement_ranked = sorted(
+        engagement_pool,
+        key=lambda r: comment_rate(r["comments"], r["views"]),
+        reverse=True,
     )
+    top_engagement = engagement_ranked[:3]
+    highest_views_video = sorted_by_views[0] if sorted_by_views else None
 
-    # Observation 2 — watch-time depth
-    best_efficiency = max(rows, key=lambda r: r["watch_minutes"] / r["views"] if r["views"] else 0)
-    if best_efficiency["title"] != top["title"]:
-        avg_min = best_efficiency["watch_minutes"] / best_efficiency["views"]
+    lines += [
+        "",
+        "**Top performers by engagement (comments relative to views):**",
+        "",
+    ]
+    for item in top_engagement:
+        pct = comment_rate(item["comments"], item["views"]) * 100
+        note = ""
+        if highest_views_video and item["title"] == highest_views_video["title"]:
+            note = " — outlier by reach, still strong on engagement"
         lines.append(
-            f"**{best_efficiency['title']}** has the strongest watch-time depth "
-            f"({avg_min:.1f} min/view) — consider using its hook or topic angle as a template for your next upload."
-        )
-    else:
-        bottom = rows[-1]
-        lines.append(
-            f"**{bottom['title']}** has the lowest traction at {bottom['views']:,} views — "
-            "leave it alone and redirect that effort to content in the style of your top performer."
+            f"- {item['video_label']} ({item['title']}): {item['comments']:,} comments / {item['views']:,} views ({pct:.2f}%){note}"
         )
 
-    return "\n\n".join(lines)
+    if highest_views_video:
+        non_outlier = next((r for r in engagement_ranked if r["title"] != highest_views_video["title"]), None)
+        if non_outlier:
+            pct = comment_rate(non_outlier["comments"], non_outlier["views"]) * 100
+            lines.append(
+                f"- Standout outside the top-view outlier: **{non_outlier['video_label']} ({non_outlier['title']})** at {pct:.2f}% comment rate."
+            )
+
+    # 3) Lowest performers by views
+    lines += [
+        "",
+        "**Lowest performers:**",
+        "",
+    ]
+    for item in bottom_3:
+        lines.append(f"- {item['video_label']} ({item['title']}): {item['views']:,} views")
+
+    # 4) Audience quality signal vs discovery bottleneck
+    like_rates = [like_to_view_rate(r["likes"], r["views"]) for r in rows if r["views"] > 0]
+    median_like_rate = statistics.median(like_rates) if like_rates else 0.0
+    high_like_rate_count = sum(1 for rate in like_rates if rate >= 3.0)
+    lines += [
+        "",
+        "**Like rates:**",
+        "",
+        f"Median like-to-view rate is {median_like_rate:.2f}%, and {high_like_rate_count} of {len(like_rates)} videos are at or above 3.00%. "
+        "Audience response is generally healthy once people find the content, so discovery remains the bigger bottleneck than content quality.",
+    ]
+
+    return "\n".join(lines)
 
 
 def write_report(rows, current_subs, end_date):
@@ -158,7 +222,7 @@ def write_report(rows, current_subs, end_date):
         like_rate = format_like_rate(r["likes"], r["views"])
         subs = format_subs(r["subs_gained"], r["subs_lost"])
         lines.append(
-            f"- **{r['title']}** — {r['published_at']} — "
+            f"- **{r['video_label']} — {r['title']}** — {r['published_at']} — "
             f"{r['views']:,} views — "
             f"{r['watch_minutes']:,} min watch time — "
             f"{like_rate}% — "
@@ -216,6 +280,11 @@ def main():
         }
         for row in raw_rows
     ]
+
+    # Assign stable IDs by original publish order (oldest first), then title as tie-breaker.
+    id_order = sorted(rows, key=lambda r: (r["published_at"], r["title"].lower()))
+    for idx, item in enumerate(id_order, start=1):
+        item["video_label"] = f"MTT-{idx:02d}"
 
     write_report(rows, current_subs, end_date)
     print(f"Done! Saved to {OUTPUT_FILE} ({len(rows)} video{'s' if len(rows) != 1 else ''} included).")

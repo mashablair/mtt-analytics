@@ -9,6 +9,7 @@ Requirements:
 """
 
 import os
+import statistics
 from datetime import datetime
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -98,15 +99,97 @@ def format_subs(gained, lost):
     return "0"
 
 
-def write_report(shorts, end_date):
+def comment_rate(comments, views):
+    if views == 0:
+        return 0.0
+    return comments / views
+
+
+def like_to_view_rate(likes, views):
+    if views == 0:
+        return 0.0
+    return likes / views * 100
+
+
+def build_so_what(shorts):
+    """Return structured actionable observations from all-time Shorts data."""
+    if not shorts:
+        return "No Shorts activity was recorded."
+
+    lines = []
+    sorted_by_views = sorted(shorts, key=lambda s: s["views"], reverse=True)
+    top_5 = sorted_by_views[:5]
+    bottom_3 = sorted(shorts, key=lambda s: s["views"])[:3]
+
+    lines += [
+        "**Top performers by views:**",
+        "",
+    ]
+    for idx, item in enumerate(top_5, start=1):
+        if idx == 1 and len(top_5) > 1 and top_5[1]["views"] > 0 and item["views"] >= top_5[1]["views"] * 3:
+            note = " — outlier-level performance"
+        else:
+            note = ""
+        lines.append(f"{idx}. {item['short_id']} — {item['title']} — {item['views']:,}{note}")
+
+    min_views_for_engagement = 500
+    engagement_pool = [s for s in shorts if s["views"] >= min_views_for_engagement]
+    if not engagement_pool:
+        engagement_pool = shorts
+    engagement_ranked = sorted(
+        engagement_pool,
+        key=lambda s: comment_rate(s["comments"], s["views"]),
+        reverse=True,
+    )
+    top_engagement = engagement_ranked[:3]
+
+    lines += [
+        "",
+        "**Top performers by engagement (comments relative to views):**",
+        "",
+    ]
+    for item in top_engagement:
+        pct = comment_rate(item["comments"], item["views"]) * 100
+        lines.append(
+            f"- {item['short_id']} ({item['title']}): {item['comments']:,} comments / {item['views']:,} views ({pct:.2f}%)"
+        )
+
+    lines += [
+        "",
+        "**Lowest performers:**",
+        "",
+    ]
+    for item in bottom_3:
+        lines.append(f"- {item['short_id']} ({item['title']}): {item['views']:,} views")
+
+    like_rates = [like_to_view_rate(s["likes"], s["views"]) for s in shorts if s["views"] > 0]
+    median_like_rate = statistics.median(like_rates) if like_rates else 0.0
+    high_like_rate_count = sum(1 for rate in like_rates if rate >= 2.0)
+    lines += [
+        "",
+        "**Like rates:**",
+        "",
+        f"Median like-to-view rate is {median_like_rate:.2f}%, and {high_like_rate_count} of {len(like_rates)} Shorts are at or above 2.00%. "
+        "Audience response is generally stronger than discovery, so distribution and topic packaging remain key levers.",
+    ]
+
+    return "\n".join(lines)
+
+
+def write_report(shorts):
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    total_subs_gained = sum(s["subs_gained"] for s in shorts)
+    total_subs_lost = sum(s["subs_lost"] for s in shorts)
+    net_subs = total_subs_gained - total_subs_lost
 
     lines = [
         "# MTT Shorts Report",
         "",
         f"**Period:** all time (since {CHANNEL_START})  ",
         f"**Generated:** {now_str}  ",
-        f"**Shorts included:** {len(shorts)}",
+        f"**Shorts included:** {len(shorts)}  ",
+        f"**Subscribers gained (gross):** +{total_subs_gained:,}  ",
+        f"**Subscribers net from Shorts:** {net_subs:+,}",
         "",
         "---",
         "",
@@ -116,7 +199,7 @@ def write_report(shorts, end_date):
         like_rate = format_like_rate(s["likes"], s["views"])
         subs = format_subs(s["subs_gained"], s["subs_lost"])
         lines.append(
-            f"- **{s['title']}** — {s['published_at']} — "
+            f"- **{s['short_id']} — {s['title']}** — {s['published_at']} — "
             f"{s['views']:,} views — "
             f"{s['comments']:,} comments — "
             f"{like_rate}% — "
@@ -124,7 +207,17 @@ def write_report(shorts, end_date):
             f"{subs} subs"
         )
 
-    lines.append("")
+    so_what = build_so_what(shorts)
+    lines += [
+        "",
+        "---",
+        "",
+        "## So What?",
+        "",
+        so_what,
+        "",
+    ]
+
     with open(OUTPUT_FILE, "w") as f:
         f.write("\n".join(lines))
 
@@ -163,10 +256,15 @@ def main():
         for row in raw_rows
     ]
 
-    # Sort by published date descending (newest first)
+    # Assign stable IDs by original publish order (oldest first), then title as tie-breaker.
+    id_order = sorted(shorts, key=lambda s: (s["published_at"], s["title"].lower()))
+    for idx, item in enumerate(id_order, start=1):
+        item["short_id"] = f"MTT-S{idx:02d}"
+
+    # Sort by published date descending (newest first) for report display.
     shorts.sort(key=lambda s: s["published_at"], reverse=True)
 
-    write_report(shorts, end_date)
+    write_report(shorts)
     print(f"Done! Saved to {OUTPUT_FILE} ({len(shorts)} Short{'s' if len(shorts) != 1 else ''} included).")
 
 

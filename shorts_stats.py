@@ -1,15 +1,15 @@
 """
-daily_shorts_stats.py
-Pulls last 30 days of stats for YouTube Shorts only for the Maria Talks Tech channel.
+shorts_stats.py
+Pulls all-time stats for YouTube Shorts for the Maria Talks Tech channel.
 Uses the Analytics API's creatorContentType filter to definitively identify Shorts.
-Writes results to MTT_Daily_Shorts_Report.md, overwriting each run.
+Writes results to MTT_Shorts_Stats_Report.md, overwriting each run.
 
 Requirements:
     pip install google-api-python-client google-auth-oauthlib google-auth-httplib2
 """
 
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
@@ -21,7 +21,8 @@ SCOPES = [
 ]
 CREDENTIALS_FILE = "credentials.json"
 TOKEN_FILE = "token.json"
-OUTPUT_FILE = "MTT_Daily_Shorts_Report.md"
+OUTPUT_FILE = "MTT_Shorts_Stats_Report.md"
+CHANNEL_START = "2025-09-01"  # approx. channel creation date
 
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
@@ -46,21 +47,20 @@ def get_credentials():
 
 def fetch_shorts_stats(yt_analytics, start_date, end_date):
     """
-    Query Analytics API for per-video Shorts metrics over the date range.
-    Uses creatorContentType filter to get only Shorts.
-    Returns list of [videoId, views, likes, comments].
+    Query Analytics API for all-time per-video Shorts metrics.
+    Returns list of [videoId, views, likes, comments, subsGained, subsLost].
     """
     resp = yt_analytics.reports().query(
         ids="channel==MINE",
-        startDate=str(start_date),
+        startDate=start_date,
         endDate=str(end_date),
-        metrics="views,likes,comments",
+        metrics="views,likes,comments,subscribersGained,subscribersLost",
         dimensions="video",
         filters="creatorContentType==shorts",
         sort="-views",
         maxResults=200,
     ).execute()
-    return resp.get("rows", [])  # [[videoId, views, likes, comments], ...]
+    return resp.get("rows", [])
 
 
 def fetch_video_details(youtube, video_ids):
@@ -73,7 +73,7 @@ def fetch_video_details(youtube, video_ids):
             id=",".join(batch),
         ).execute()
         for item in resp.get("items", []):
-            published_date = item["snippet"]["publishedAt"][:10]  # "YYYY-MM-DD"
+            published_date = item["snippet"]["publishedAt"][:10]
             details[item["id"]] = {
                 "title": item["snippet"]["title"],
                 "published_at": published_date,
@@ -89,13 +89,22 @@ def format_like_rate(likes, views):
     return f"{(likes / views * 100):.2f}"
 
 
-def write_report(shorts, start_date, end_date):
+def format_subs(gained, lost):
+    net = gained - lost
+    if net > 0:
+        return f"+{net}"
+    elif net < 0:
+        return str(net)
+    return "0"
+
+
+def write_report(shorts, end_date):
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     lines = [
-        "# MTT Daily Shorts Report",
+        "# MTT Shorts Report",
         "",
-        f"**Period:** {start_date} — {end_date} (last 30 days)  ",
+        f"**Period:** all time (since {CHANNEL_START})  ",
         f"**Generated:** {now_str}  ",
         f"**Shorts included:** {len(shorts)}",
         "",
@@ -105,12 +114,14 @@ def write_report(shorts, start_date, end_date):
 
     for s in shorts:
         like_rate = format_like_rate(s["likes"], s["views"])
+        subs = format_subs(s["subs_gained"], s["subs_lost"])
         lines.append(
             f"- **{s['title']}** — {s['published_at']} — "
             f"{s['views']:,} views — "
             f"{s['comments']:,} comments — "
             f"{like_rate}% — "
-            f"{s['likes']:,} likes"
+            f"{s['likes']:,} likes — "
+            f"{subs} subs"
         )
 
     lines.append("")
@@ -126,16 +137,15 @@ def main():
     yt_analytics = build("youtubeAnalytics", "v2", credentials=creds)
 
     end_date = datetime.today().date()
-    start_date = end_date - timedelta(days=30)
 
-    print(f"Fetching data for {start_date} → {end_date} ...")
+    print(f"Fetching all-time Shorts data ({CHANNEL_START} → {end_date}) ...")
 
-    raw_rows = fetch_shorts_stats(yt_analytics, start_date, end_date)
+    raw_rows = fetch_shorts_stats(yt_analytics, CHANNEL_START, end_date)
     if not raw_rows:
-        print("No Shorts activity found in the last 30 days. Report not written.")
+        print("No Shorts found. Report not written.")
         return
 
-    print(f"Found {len(raw_rows)} Shorts with activity — fetching details ...")
+    print(f"Found {len(raw_rows)} Shorts — fetching details ...")
 
     video_ids = [row[0] for row in raw_rows]
     details = fetch_video_details(youtube, video_ids)
@@ -147,6 +157,8 @@ def main():
             "views": int(row[1]),
             "likes": int(row[2]),
             "comments": int(row[3]),
+            "subs_gained": int(row[4]),
+            "subs_lost": int(row[5]),
         }
         for row in raw_rows
     ]
@@ -154,7 +166,7 @@ def main():
     # Sort by published date descending (newest first)
     shorts.sort(key=lambda s: s["published_at"], reverse=True)
 
-    write_report(shorts, start_date, end_date)
+    write_report(shorts, end_date)
     print(f"Done! Saved to {OUTPUT_FILE} ({len(shorts)} Short{'s' if len(shorts) != 1 else ''} included).")
 
 

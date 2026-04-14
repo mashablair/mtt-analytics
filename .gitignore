@@ -1,0 +1,23 @@
+# Secrets / auth
+credentials.json
+token.json
+.env
+.env.*
+
+# Python caches / virtualenvs
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+
+# Local tooling / editor state
+.claude/
+.cursor/
+.vscode/
+
+# OS noise
+.DS_Store
